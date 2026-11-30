@@ -1,0 +1,9 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+# multi_runner.py already restarts a crashed bot by itself (with a growing pause). This only restarts the whole
+# service if the runner itself dies; 20 tries so a short Railway/network hiccup can never leave it stopped.
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 20
