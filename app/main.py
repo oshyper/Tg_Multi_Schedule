@@ -294,6 +294,7 @@ ADMIN_MENU = [
     ("removeadmin", "Remove an admin (owner only)"),
     ("admins", "List owners and admins"),
     ("health", "Memory, uptime and scheduler status of this bot"),
+    ("setup", "Setup status of this bot and the next steps"),
 ]
 GROUP_MENU = [
     ("addhere", "Send scheduled posts to this group/topic"),
@@ -350,7 +351,8 @@ def help_text() -> str:
         "/channels · /removechannel · /removehere\n"
         "/setinterval · /setbatch · /pause · /resume  (CHAT_ID or all)\n\n"
         "<b>Sources &amp; old posts</b>\n"
-        "/sources · /addsource -100… · /removesource -100…\n"
+        "/sources · /addsource -100… (several: one per line) · /removesource -100…\n"
+        "/setup — what is set up and what to do next\n"
         "\n"
         "<b>After a reset / redeploy</b>\n"
         "Set BACKUP_CHANNEL_ID (and optionally DESTINATION_CHAT_IDS) in Railway: the bot then finds its channels "
@@ -817,31 +819,35 @@ async def sources_cmd(message: Message):
     await message.answer("<b>Source channels</b>\n" + "\n".join(lines))
 
 
-@dp.message(Command("addsource"))
-async def add_source_cmd(message: Message):
-    if not is_admin(message):
-        return await deny(message)
-    ref = command_args(message).split()[0] if command_args(message) else ""
-    if not ref:
-        return await message.answer(
-            "Format: <code>/addsource -1001234567890</code> or <code>/addsource @name</code>\n"
-            "Make the bot admin in that channel first. New posts there are collected automatically."
-        )
+async def _add_one_source(ref: str) -> str:
     chat = await resolve_chat(ref)
     if chat is None or chat.type != "channel":
-        return await message.answer("I cannot access that channel. Add the bot as admin there and try again.")
+        return f"❌ <code>{escape(ref)}</code>: cannot access it. Make the bot admin in that channel first."
     try:
         me = await bot.get_chat_member(chat.id, (await bot.me()).id)
     except TelegramAPIError:
-        return await message.answer("I cannot check my permissions there. Make the bot admin first.")
+        return f"❌ <code>{escape(ref)}</code>: cannot check my permissions there."
     if status_of(me) not in {"administrator", "creator"}:
-        return await message.answer("The bot must be an admin of that channel to read its posts.")
+        return f"❌ <b>{escape(chat.title or ref)}</b>: the bot must be an admin to read its posts."
     title = chat.title or str(chat.id)
     await db(storage.add_source, chat.id, title)
-    await message.answer(
-        f"Source added: <b>{escape(title)}</b> (<code>{chat.id}</code>). New posts are collected automatically.\n"
-        "It is no longer a destination, if it was one."
-    )
+    return f"✅ <b>{escape(title)}</b> (<code>{chat.id}</code>)"
+
+
+@dp.message(Command("addsource"))
+async def add_source_cmd(message: Message):
+    """/addsource -100… [more IDs or @usernames, separated by spaces or lines]"""
+    if not is_admin(message):
+        return await deny(message)
+    refs = list(dict.fromkeys(re.findall(r"@\w+|-?\d+", command_args(message))))[:30]
+    if not refs:
+        return await message.answer(
+            "Format: <code>/addsource -1001234567890</code> or <code>/addsource @name</code>\n"
+            "Several at once: put one ID/@username per line (or separated by spaces).\n"
+            "Make the bot admin in each channel first. New posts there are collected automatically."
+        )
+    lines = [await _add_one_source(ref) for ref in refs]
+    await message.answer("<b>Sources</b>\n" + "\n".join(lines) + "\n\nNew posts are collected automatically. A source is never a destination.")
 
 
 @dp.message(Command("removesource"))
@@ -2192,6 +2198,37 @@ async def health_cmd(message: Message):
         f"Destinations: {len(channels)} ({active} active)\n"
         f"Scheduler last ran {int(time.time() - _SCHED['tick'])} s ago · quiet hours: {quiet_label()}"
     )
+
+
+@dp.message(Command("setup"))
+async def setup_cmd(message: Message):
+    """Where this bot stands, and the exact next command to run."""
+    if not is_admin(message):
+        return await deny(message)
+    sources = await db(storage.list_sources)
+    channels = await db(storage.list_channels)
+    backup_chat = await db(storage.get_backup_chat)
+    last_snap = await db(storage.get_setting, "snapshot_at")
+    extra = storage.extra_admin_ids()
+    lines = [
+        f"🧭 <b>Setup{' · ' + escape(BOT_NAME) if BOT_NAME else ''}</b>",
+        f"{'✅' if sources else '⬜'} Sources: {len(sources)}   {'✅' if channels else '⬜'} Destinations: {len(channels)}",
+        f"{'✅' if backup_chat else '⬜'} Backup channel: {f'<code>{backup_chat}</code>' if backup_chat else 'not set'}",
+        f"👑 Owners: {len(ADMIN_IDS)}   🛠 Added admins: {len(extra)}",
+        f"💾 Last backup file sent to owners: {fmt_local(last_snap) if last_snap else 'not yet'}",
+        "",
+        "<b>Next steps</b>",
+    ]
+    todo = []
+    if not sources:
+        todo.append("1) Make the bot admin in your source channel, then: <code>/addsource -100…</code> (many: one per line)")
+    if not channels:
+        todo.append("2) Add the bot to your destination channels (admin, Post messages) - it registers by itself - or <code>/addmany</code> and paste the IDs")
+    if not backup_chat:
+        todo.append("3) Private backup channel (bot admin, with Pin messages): <code>/setbackup -100…</code>")
+    todo.append("Backup file now: /export_backup · Admins: /addadmin ID, /removeadmin ID, /admins")
+    todo.append("Everything else: /help")
+    await message.answer("\n".join(lines + todo))
 
 
 _auto_snapshot_checked = [0.0]
