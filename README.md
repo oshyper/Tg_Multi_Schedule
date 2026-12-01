@@ -120,28 +120,30 @@ When a destination fails several times in a row (`FAIL_ALERT_AFTER`, default 3: 
 
 One Railway service runs several independent bots. Set `MULTI_BOT_CONFIG` in Railway Variables to a JSON array, one object per bot. Leave it empty to run a single bot with the normal variables.
 
-**Setup:** add a Volume mounted at `/data` (otherwise every database is lost on redeploy), then paste the JSON below with your values.
+**Minimum per bot: only a name, the token and your own Telegram user ID.** Channels, groups and extra admins are all managed from inside the bot (next section), nothing else has to be in Railway.
+
+**Setup:** add a Volume mounted at `/data` (otherwise every database is lost on redeploy), then paste this with your values (add or remove blocks for 3, 4, 5 ... bots):
 
 ```json
 [
-  {
-    "name": "movies",
-    "token": "123456:AAAA...",
-    "admin_ids": "123456789",
-    "source_channel_ids": "-1001111111111,-1002222222222",
-    "destination_chat_ids": "-1003333333333",
-    "button": "Join Channel | https://t.me/yourchannel"
-  },
-  {
-    "name": "music",
-    "token_env": "MUSIC_BOT_TOKEN",
-    "admin_ids": [123456789, 987654321],
-    "source_channel_ids": ["-1004444444444"],
-    "backup_channel_id": "-1005555555555",
-    "settings": { "DEFAULT_INTERVAL_MINUTES": 120, "BATCH_SIZE": 6 }
-  }
+  { "name": "bot1", "token_env": "BOT1_TOKEN", "admin_ids": "123456789" },
+  { "name": "bot2", "token_env": "BOT2_TOKEN", "admin_ids": "123456789" },
+  { "name": "bot3", "token_env": "BOT3_TOKEN", "admin_ids": "123456789" },
+  { "name": "bot4", "token_env": "BOT4_TOKEN", "admin_ids": "123456789" }
 ]
 ```
+and add the tokens as variables `BOT1_TOKEN` ... `BOT4_TOKEN` (or write `"token": "123:AAA..."` directly). `source_channel_ids`, `destination_chat_ids`, `backup_channel_id`, `button`, `footer`, `settings` are all optional extras, shown below.
+
+## Everything from inside the bot (no Railway variables)
+Open each bot in Telegram (with the account whose ID is in `admin_ids`), send `/start`, then `/setup` - it shows what is missing and the next command.
+- **Source channels:** make the bot admin there, then `/addsource -100…` (several at once: one ID or @username per line). `/sources`, `/removesource -100…`.
+- **Destinations:** add the bot as admin (Post messages) with your account and it registers itself, or `/addmany` and paste many IDs, or `/addchannel`, `/addhere`. Remove: `/removechannel`.
+- **Admins:** `/addadmin USER_ID` (or reply to the person's message), `/removeadmin USER_ID`, `/admins`. Added admins can do everything except manage admins. The first owner(s) come from `admin_ids` (one time, so strangers can never take over a bot).
+- **Backup:** `/export_backup` sends the whole bot (sources, destinations, intervals, button/footer, admins, post list) as a file; it is also sent to the owners automatically every day. Restore: send the file to the bot and reply `/import_backup`. `/setbackup -100…` keeps a copy of every post in a private channel and a pinned snapshot there.
+- All of this is stored in that bot's database in `/data`, so it survives redeploys.
+- Tip: if you ever lose the Volume, the daily backup file + `/import_backup` brings everything back. Putting `"backup_channel_id"` in the config as well lets the bot find its pinned snapshot by itself.
+
+Each bot is separate: do the setup in every bot you run.
 
 | Field | Meaning |
 |---|---|
