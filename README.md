@@ -180,3 +180,9 @@ Each bot is separate: do the setup in every bot you run.
 ## Troubleshooting: "nothing is posted, pending 1"
 Symptom in `/stats`: `sent 24h: 0 · pending 1`, and the log shows no error. Cause: the next post in line comes from a source channel this bot cannot read (the bot was removed there, the source was removed with `/removesource` but its posts stayed in the library, or a backup with another bot's posts was imported). Older versions kept retrying that one post forever and so blocked the whole destination. Now that post is skipped (log line `its source ... cannot be read by this bot; skipping it`), everything else keeps going, and the admins get one warning per source (at most every 12 hours).
 To clean up: `/sources` shows posts per source; `/purgeposts -100…` deletes all library posts of a source the bot cannot read, or add the bot back to that channel as admin and `/addsource` it again.
+
+## Channels and groups
+Destinations can be **channels, groups, supergroups and forum topics**. Channel: add the bot as admin with "Post messages" (it registers itself, or `/addchannel`). Group: add the bot (it needs permission to send messages), then send `/addhere` inside the group (inside a topic to post into that topic only), or `/addchannel -100… topic=ID`. Sources are channels (the bot must be admin there).
+
+## For developers
+aiogram runs the first handler whose filters match, so every command handler must be written above the catch-all handlers (`F.chat.type == "private"` and the group one). Check it with `python tools/check_handlers.py` after adding a command.
