@@ -366,6 +366,13 @@ def delete_post(queue_id: int):
         db.execute("DELETE FROM backups WHERE queue_id=?", (queue_id,))
 
 
+def last_sent_at():
+    """ISO time of the newest post this bot sent anywhere (None if the log is empty)."""
+    with connection() as db:
+        row = db.execute("SELECT MAX(sent_at) FROM send_log").fetchone()
+        return row[0] if row and row[0] else None
+
+
 def delete_posts_of_source(source_chat_id: int) -> int:
     """Remove every library post that came from one source chat (e.g. a channel the bot can no longer read)."""
     with connection() as db:

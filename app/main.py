@@ -1926,6 +1926,88 @@ async def capture_source_channel_post(message: Message):
         logging.info("Source post %s already saved; ignored.", message.message_id)
 
 
+# NOTE: every command handler must stay ABOVE the catch-all handlers further down (tools/check_handlers.py checks it).
+
+def _parse_iso(iso):
+    try:
+        when = datetime.fromisoformat(str(iso))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _ago_or_in(iso: str, now: datetime) -> str:
+    when = _parse_iso(iso)
+    if when is None:
+        return "?"
+    minutes = int((when - now).total_seconds() // 60)
+    clock = when.astimezone(TZ).strftime("%H:%M")
+    return f"{clock} ({'in ' + str(minutes) + ' min' if minutes >= 0 else str(-minutes) + ' min ago'})"
+
+
+@dp.message(Command("health"))
+async def health_cmd(message: Message):
+    if not is_admin(message):
+        return await deny(message)
+    up = int(time.time() - START_TIME)
+    try:
+        db_mb = os.path.getsize(storage.DATABASE_PATH) / 1048576
+    except OSError:
+        db_mb = 0.0
+    channels = await db(storage.list_channels)
+    active = [c for c in channels if not c["paused"]]
+    now = datetime.now(timezone.utc)
+    last = await db(storage.last_sent_at)
+    due = [c["next_run"] for c in active if c["next_run"]]
+    if not active:
+        next_line = "no active destination"
+    elif len(due) < len(active):
+        next_line = "a destination is due now"
+    else:
+        soonest = _parse_iso(min(due))
+        next_line = "due now (the scheduler picks it up within a minute)" if soonest and soonest <= now else _ago_or_in(min(due), now)
+    await message.answer(
+        f"🩺 <b>Health{' · ' + escape(BOT_NAME) if BOT_NAME else ''}</b>\n"
+        f"Uptime: {up // 86400}d {up % 86400 // 3600}h {up % 3600 // 60}m · Memory: {rss_mb():.0f} MB\n"
+        f"Database: {db_mb:.1f} MB · library {await db(storage.library_size)} post(s)\n"
+        f"Destinations: {len(channels)} ({len(active)} active)\n"
+        f"Last post sent: {_ago_or_in(last, now) if last else 'none yet'}\n"
+        f"Next batch: {next_line}\n"
+        f"Scheduler last ran {int(time.time() - _SCHED['tick'])} s ago · quiet hours: {quiet_label()}"
+    )
+
+
+@dp.message(Command("setup"))
+async def setup_cmd(message: Message):
+    """Where this bot stands, and the exact next command to run."""
+    if not is_admin(message):
+        return await deny(message)
+    sources = await db(storage.list_sources)
+    channels = await db(storage.list_channels)
+    backup_chat = await db(storage.get_backup_chat)
+    last_snap = await db(storage.get_setting, "snapshot_at")
+    extra = storage.extra_admin_ids()
+    lines = [
+        f"🧭 <b>Setup{' · ' + escape(BOT_NAME) if BOT_NAME else ''}</b>",
+        f"{'✅' if sources else '⬜'} Sources: {len(sources)}   {'✅' if channels else '⬜'} Destinations: {len(channels)}",
+        f"{'✅' if backup_chat else '⬜'} Backup channel: {f'<code>{backup_chat}</code>' if backup_chat else 'not set'}",
+        f"👑 Owners: {len(ADMIN_IDS)}   🛠 Added admins: {len(extra)}",
+        f"💾 Last backup file sent to owners: {fmt_local(last_snap) if last_snap else 'not yet'}",
+        "",
+        "<b>Next steps</b>",
+    ]
+    todo = []
+    if not sources:
+        todo.append("1) Make the bot admin in your source channel, then: <code>/addsource -100…</code> (many: one per line)")
+    if not channels:
+        todo.append("2) Add the bot to your destination channels (admin, Post messages) - it registers by itself - or <code>/addmany</code> and paste the IDs")
+    if not backup_chat:
+        todo.append("3) Private backup channel (bot admin, with Pin messages): <code>/setbackup -100…</code>")
+    todo.append("Backup file now: /export_backup · Admins: /addadmin ID, /removeadmin ID, /admins")
+    todo.append("Everything else: /help")
+    await message.answer("\n".join(lines + todo))
+
+
 @dp.message(Command("broadcast"), F.chat.type == "private")
 async def broadcast_private_cmd(message: Message):
     if not is_admin(message):
@@ -2210,58 +2292,6 @@ async def heartbeat():
             except OSError:
                 pass
         await asyncio.sleep(20)
-
-
-@dp.message(Command("health"))
-async def health_cmd(message: Message):
-    if not is_admin(message):
-        return await deny(message)
-    up = int(time.time() - START_TIME)
-    try:
-        db_mb = os.path.getsize(storage.DATABASE_PATH) / 1048576
-    except OSError:
-        db_mb = 0.0
-    channels = await db(storage.list_channels)
-    active = sum(1 for c in channels if not c["paused"])
-    await message.answer(
-        f"🩺 <b>Health{' · ' + escape(BOT_NAME) if BOT_NAME else ''}</b>\n"
-        f"Uptime: {up // 86400}d {up % 86400 // 3600}h {up % 3600 // 60}m\n"
-        f"Memory: {rss_mb():.0f} MB\n"
-        f"Database: {db_mb:.1f} MB · library {await db(storage.library_size)} post(s)\n"
-        f"Destinations: {len(channels)} ({active} active)\n"
-        f"Scheduler last ran {int(time.time() - _SCHED['tick'])} s ago · quiet hours: {quiet_label()}"
-    )
-
-
-@dp.message(Command("setup"))
-async def setup_cmd(message: Message):
-    """Where this bot stands, and the exact next command to run."""
-    if not is_admin(message):
-        return await deny(message)
-    sources = await db(storage.list_sources)
-    channels = await db(storage.list_channels)
-    backup_chat = await db(storage.get_backup_chat)
-    last_snap = await db(storage.get_setting, "snapshot_at")
-    extra = storage.extra_admin_ids()
-    lines = [
-        f"🧭 <b>Setup{' · ' + escape(BOT_NAME) if BOT_NAME else ''}</b>",
-        f"{'✅' if sources else '⬜'} Sources: {len(sources)}   {'✅' if channels else '⬜'} Destinations: {len(channels)}",
-        f"{'✅' if backup_chat else '⬜'} Backup channel: {f'<code>{backup_chat}</code>' if backup_chat else 'not set'}",
-        f"👑 Owners: {len(ADMIN_IDS)}   🛠 Added admins: {len(extra)}",
-        f"💾 Last backup file sent to owners: {fmt_local(last_snap) if last_snap else 'not yet'}",
-        "",
-        "<b>Next steps</b>",
-    ]
-    todo = []
-    if not sources:
-        todo.append("1) Make the bot admin in your source channel, then: <code>/addsource -100…</code> (many: one per line)")
-    if not channels:
-        todo.append("2) Add the bot to your destination channels (admin, Post messages) - it registers by itself - or <code>/addmany</code> and paste the IDs")
-    if not backup_chat:
-        todo.append("3) Private backup channel (bot admin, with Pin messages): <code>/setbackup -100…</code>")
-    todo.append("Backup file now: /export_backup · Admins: /addadmin ID, /removeadmin ID, /admins")
-    todo.append("Everything else: /help")
-    await message.answer("\n".join(lines + todo))
 
 
 _auto_snapshot_checked = [0.0]
