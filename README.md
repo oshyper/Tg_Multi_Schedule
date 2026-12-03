@@ -176,3 +176,7 @@ Each bot is separate: do the setup in every bot you run.
 
 ## Health
 `/health` shows memory, uptime, database size and when the scheduler last ran for that bot.
+
+## Troubleshooting: "nothing is posted, pending 1"
+Symptom in `/stats`: `sent 24h: 0 · pending 1`, and the log shows no error. Cause: the next post in line comes from a source channel this bot cannot read (the bot was removed there, the source was removed with `/removesource` but its posts stayed in the library, or a backup with another bot's posts was imported). Older versions kept retrying that one post forever and so blocked the whole destination. Now that post is skipped (log line `its source ... cannot be read by this bot; skipping it`), everything else keeps going, and the admins get one warning per source (at most every 12 hours).
+To clean up: `/sources` shows posts per source; `/purgeposts -100…` deletes all library posts of a source the bot cannot read, or add the bot back to that channel as admin and `/addsource` it again.
