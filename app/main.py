@@ -295,6 +295,7 @@ ADMIN_MENU = [
     ("admins", "List owners and admins"),
     ("health", "Memory, uptime and scheduler status of this bot"),
     ("setup", "Setup status of this bot and the next steps"),
+    ("purgeposts", "Delete library posts of one (unreadable) source"),
 ]
 GROUP_MENU = [
     ("addhere", "Send scheduled posts to this group/topic"),
@@ -353,6 +354,7 @@ def help_text() -> str:
         "<b>Sources &amp; old posts</b>\n"
         "/sources · /addsource -100… (several: one per line) · /removesource -100…\n"
         "/setup — what is set up and what to do next\n"
+        "/purgeposts -100… — delete library posts of a source the bot can no longer read\n"
         "\n"
         "<b>After a reset / redeploy</b>\n"
         "Set BACKUP_CHANNEL_ID (and optionally DESTINATION_CHAT_IDS) in Railway: the bot then finds its channels "
@@ -867,6 +869,25 @@ async def remove_source_cmd(message: Message):
         await message.answer("That ID is not a source. Check /sources.")
 
 
+@dp.message(Command("purgeposts"))
+async def purge_posts_cmd(message: Message):
+    """/purgeposts -100…  : delete every library post that came from that source chat."""
+    if not is_admin(message):
+        return await deny(message)
+    try:
+        chat_id = int(command_args(message))
+    except ValueError:
+        return await message.answer(
+            "Format: <code>/purgeposts -1001234567890</code>\n"
+            "Deletes all library posts that came from that source chat (use it for a channel the bot can no "
+            "longer read). Posts from other sources are not touched. See /sources."
+        )
+    if storage.is_source(chat_id):
+        return await message.answer("That chat is still an active source. Use /removesource first if you really want this.")
+    count = await db(storage.delete_posts_of_source, chat_id)
+    await message.answer(f"🗑 Deleted {count} post(s) that came from <code>{chat_id}</code>.")
+
+
 # ------------------------------------------------------- backup channel, snapshot file, restore
 
 JOB = {"task": None, "kind": "", "total": 0, "done": 0, "skipped": 0, "started": None}
@@ -889,18 +910,21 @@ async def can_post_in(chat_id: int):
 
 
 async def source_unreachable(post, destination_id: int):
-    """The bot cannot read a post's source channel (and there is no backup copy): pause, warn once in a while."""
-    await db(storage.postpone_channel, destination_id, utc_in(minutes=30))
+    """The bot cannot read a post's source chat (and there is no backup copy). The caller skips just this post;
+    here we log it and warn the admins at most every 12 hours per source."""
     source = post["source_chat_id"]
+    logging.warning("Post %s: its source %s cannot be read by this bot; skipping it for %s",
+                    post["id"], source, destination_id)
     key = f"srcalert:{source}"
     last = await db(storage.get_setting, key)
     if last is None or last < (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat():
         await db(storage.set_setting, key, datetime.now(timezone.utc).isoformat())
         await notify_admins(
             f"⚠️ <b>Cannot read posts from</b> <code>{source}</code>\n"
-            "The bot was removed from that channel or the channel is gone. Sending of posts from it is paused "
-            "(will retry). Add the bot back there as admin, or restore your posts from the backup channel "
-            "with /restore_posts."
+            "The bot is not in that channel (or it is gone), so those posts are skipped; all other posts keep "
+            "going out normally.\n\n"
+            "Fix: add the bot to that channel as admin (<code>/addsource</code>), or delete those posts with "
+            f"<code>/purgeposts {source}</code>, or bring them back from the backup channel with /restore_posts."
         )
 
 
@@ -2052,7 +2076,7 @@ async def process_channel(channel):
     last_sent = None  # (message id, post) of the newest message of this batch
     button_done = False  # the schedule button already went out together with the last post
     ran_dry = False
-    sent = attempts = 0
+    sent = attempts = unreadable = 0
     max_attempts = batch * 3 + 50  # posts that no longer exist are skipped without counting as sent
 
     while sent < batch and attempts < max_attempts:
@@ -2094,13 +2118,21 @@ async def process_channel(channel):
                     await drop_channel(chat_id, channel["title"], "bot lost access or permission to post")
                     return
                 if verdict is None:
+                    logging.warning("Could not check permissions in %s (Telegram unreachable); retrying in 1 minute", chat_id)
                     await record_failure(chat_id, channel["title"], "Telegram could not be reached to check permissions")
                     await db(storage.postpone_channel, chat_id, utc_in(minutes=1))
                     return
                 if await db(storage.use_backup_copy, post["id"]):
                     continue  # the source channel is unreachable, but the backup copy works
+                # Only THIS post is unreadable: skip it (it must not stay first in line and block the channel).
                 await source_unreachable(post, chat_id)
-                return
+                await db(storage.finish_channel_post, chat_id, post["id"], False)
+                unreadable += 1
+                if unreadable >= 5 and not sent:
+                    # Many unreadable posts in a row: stop this round (no API flood); the next round continues.
+                    await db(storage.postpone_channel, chat_id, utc_in(minutes=10))
+                    return
+                continue
             logging.exception("Post %s rejected for %s; skipping it", post["id"], chat_id)
             await record_failure(chat_id, channel["title"], f"Telegram rejected a post: {exc}")
             await db(storage.finish_channel_post, chat_id, post["id"], False)
@@ -2114,6 +2146,7 @@ async def process_channel(channel):
         await db(storage.finish_channel_post, chat_id, post["id"])
         last_sent = (new_id, post)
         button_done = bool(with_button)
+        unreadable = 0
         sent += 1
         logging.info("Sent post %s/%s to %s", sent, batch, chat_id)
         if sent < batch and POST_DELAY_SECONDS:

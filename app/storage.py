@@ -366,6 +366,18 @@ def delete_post(queue_id: int):
         db.execute("DELETE FROM backups WHERE queue_id=?", (queue_id,))
 
 
+def delete_posts_of_source(source_chat_id: int) -> int:
+    """Remove every library post that came from one source chat (e.g. a channel the bot can no longer read)."""
+    with connection() as db:
+        ids = [r[0] for r in db.execute("SELECT id FROM queue WHERE source_chat_id=?", (source_chat_id,)).fetchall()]
+        for qid in ids:
+            db.execute("DELETE FROM channel_queue WHERE queue_id=?", (qid,))
+            db.execute("DELETE FROM channel_sent WHERE queue_id=?", (qid,))
+            db.execute("DELETE FROM backups WHERE queue_id=?", (qid,))
+        db.execute("DELETE FROM queue WHERE source_chat_id=?", (source_chat_id,))
+        return len(ids)
+
+
 def _pick_random(db, channel_id: int, exclude_id=None):
     sql = """SELECT q.* FROM queue q
              WHERE q.id NOT IN (SELECT queue_id FROM channel_sent WHERE channel_id=?)
